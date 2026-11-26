@@ -16,6 +16,20 @@ const SPEC_FIELDS = [
   ["nota", "Nota", "rating"],
 ];
 
+// Cordas tem atributos proprios e nao dependem de comparativo montado na planilha
+const STRING_CATEGORY = "Encordoamento";
+const STRING_SPEC_FIELDS = [
+  ["preco", "Preço Médio", "currency"],
+  ["tipoInstrumento", "Instrumento"],
+  ["linha", "Linha/Série"],
+  ["protetivo", "Protetivo"],
+  ["alma", "Alma"],
+  ["materialRevestimento", "Revestimento"],
+  ["tipoEnrolamento", "Enrolamento"],
+  ["diferencial", "Diferencial"],
+];
+const isString = (p) => !!p && p.categoria === STRING_CATEGORY;
+
 const MAX_COMPETITORS = 5;
 let PRODUCTS = [];
 let COMPARISONS = {};
@@ -34,8 +48,9 @@ function formatValue(product, key, type) {
 function groupByCategoria(products) {
   const map = new Map();
   products.forEach((p) => {
-    if (!map.has(p.categoria)) map.set(p.categoria, []);
-    map.get(p.categoria).push(p);
+    const key = isString(p) ? `${p.categoria} — ${p.tipoInstrumento}` : p.categoria;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(p);
   });
   return map;
 }
@@ -54,7 +69,7 @@ function populateSelect(select, products, { placeholder }) {
     items.forEach((p) => {
       const opt = document.createElement("option");
       opt.value = p.rotulo;
-      opt.textContent = `${p.marca} — ${p.modelo}`;
+      opt.textContent = `${p.marca} — ${p.modelo}` + (isString(p) && p.linha ? ` (${p.linha})` : "");
       group.appendChild(opt);
     });
     select.appendChild(group);
@@ -75,13 +90,17 @@ function refreshSelectOptions() {
   const products = filteredProducts();
   const gianniniSelect = el("giannini-select");
   const prevGiannini = gianniniSelect.value;
-  populateSelect(gianniniSelect, products.filter((p) => p.marca === "Giannini" && COMPARISONS[p.rotulo]), {
+  populateSelect(gianniniSelect, products.filter((p) => p.marca === "Giannini" && (COMPARISONS[p.rotulo] || isString(p))), {
     placeholder: "Selecione um modelo Giannini…",
   });
   if ([...gianniniSelect.options].some((o) => o.value === prevGiannini)) gianniniSelect.value = prevGiannini;
+  const reference = findByRotulo(gianniniSelect.value);
+  let pool = products.filter((p) => p.marca !== "Giannini");
+  if (isString(reference)) pool = stringCompetitors(reference);
+  else if (reference) pool = pool.filter((p) => !isString(p));
   document.querySelectorAll(".competitor-select").forEach((sel) => {
     const prev = sel.value;
-    populateSelect(sel, products.filter((p) => p.marca !== "Giannini"), {
+    populateSelect(sel, pool, {
       placeholder: "Selecione um concorrente…",
     });
     if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
@@ -125,10 +144,31 @@ function resetCompetitorSlots() {
   competitorCount = 0;
 }
 
+// cordas de outras marcas para o mesmo instrumento
+function stringCompetitors(reference) {
+  return PRODUCTS.filter(
+    (p) => p.marca !== "Giannini" && isString(p) && p.tipoInstrumento === reference.tipoInstrumento
+  );
+}
+
+// um por marca: mesmo "Protetivo" primeiro, depois o preco mais proximo
+function suggestStringCompetitors(reference) {
+  const score = (p) =>
+    (p.protetivo === reference.protetivo ? 0 : 100000) + Math.abs(Number(p.preco) - Number(reference.preco));
+  const best = new Map();
+  stringCompetitors(reference).forEach((p) => {
+    if (!best.has(p.marca) || score(p) < score(best.get(p.marca))) best.set(p.marca, p);
+  });
+  return [...best.values()].sort((a, b) => score(a) - score(b)).map((p) => p.rotulo);
+}
+
 function applyCuratedComparison(gianniniRotulo) {
-  const curated = COMPARISONS[gianniniRotulo];
-  if (!curated || !curated.length) return;
+  const reference = findByRotulo(gianniniRotulo);
+  let curated = COMPARISONS[gianniniRotulo];
+  if ((!curated || !curated.length) && isString(reference)) curated = suggestStringCompetitors(reference);
+  if (!curated) return;
   resetCompetitorSlots();
+  if (!curated.length) addCompetitorSlot();
   curated.slice(0, MAX_COMPETITORS).forEach((rotulo) => {
     addCompetitorSlot();
     const selects = document.querySelectorAll(".competitor-select");
@@ -175,11 +215,11 @@ function buildCard(product, referenceProduct) {
   head.innerHTML = `
     <span class="card-tag">${product === referenceProduct ? "Referência Giannini" : "Concorrente"}</span>
     <h3>${product.modelo}</h3>
-    <div class="modelo-marca">${product.marca} · ${product.categoria}</div>
+    <div class="modelo-marca">${product.marca} · ${isString(product) ? product.tipoInstrumento : product.categoria}</div>
   `;
   card.appendChild(head);
 
-  SPEC_FIELDS.forEach(([key, label, type]) => {
+  (isString(referenceProduct) ? STRING_SPEC_FIELDS : SPEC_FIELDS).forEach(([key, label, type]) => {
     const row = document.createElement("div");
     row.className = "spec-row";
     const refVal = referenceProduct ? referenceProduct[key] : null;
@@ -245,12 +285,15 @@ async function init() {
   refreshSelectOptions();
   updateAddButtonState();
 
-  const dates = PRODUCTS.map((p) => p.atualizado).filter(Boolean).sort();
+  const sortKey = (d) => String(d).split("/").reverse().join("");
+  const dates = PRODUCTS.map((p) => p.atualizado).filter(Boolean)
+    .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
   if (dates.length) el("last-updated").textContent = dates[dates.length - 1];
 
   catSelect.addEventListener("change", () => { refreshSelectOptions(); render(); });
   el("giannini-select").addEventListener("change", (e) => {
     applyCuratedComparison(e.target.value);
+    refreshSelectOptions();
     updateAddButtonState();
     render();
   });
